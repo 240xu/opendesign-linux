@@ -1,18 +1,9 @@
-name: Build OpenDesign Linux (headless + desktop)
+name: Build OpenDesign Linux desktop (manual)
 
-# 产出两种 Linux 产物，同属一个 release：
-#   od-headless-<ns>.tar.gz     纯 headless：daemon + web，无 Electron
-#   Open.Design-<ns>.AppImage   桌面版（含 Electron）
-#
-# 触发：
-#   - workflow_dispatch（手动，主用）
-#   - schedule（每 6 小时兜底；GitHub 会在仓库 60 天无活动后静默禁用，
-#     且高负载时段可能丢任务 —— 所以它不是主通路）
-#   - repository_dispatch（由外部调度器投递，见 README「自动构建」一节）
-#
-# 注意：GitHub 的 webhook 是仓库作用域的，**不能跨仓库**把上游 release 事件
-# 投到本仓库。所以「上游更新即自动构建」必须靠本机/外部定时器轮询后调用
-# workflow_dispatch 或 dispatches API（已在 wuming 上用 systemd timer 落地）。
+# 手工入口：桌面 AppImage，以及旧版 headless（可选）。
+# 2026-12-13 起，自动 headless 构建由 build-headless.yml（官方工具链最小构建）负责；
+# 本工作流不再定时运行，避免两条流水线争用同一个 release tag。
+# 手工跑桌面构建且该版本已有 release 时，勾选 force，产物会追加到既有 release。
 
 on:
   workflow_dispatch:
@@ -26,10 +17,10 @@ on:
         required: false
         default: stable
       build_headless:
-        description: "构建 headless"
+        description: "构建旧版 headless（默认关闭；自动构建见 build-headless.yml）"
         type: boolean
         required: false
-        default: true
+        default: false
       build_desktop:
         description: "构建桌面版 AppImage"
         type: boolean
@@ -40,10 +31,6 @@ on:
         type: boolean
         required: false
         default: false
-  schedule:
-    - cron: "17 */6 * * *"
-  repository_dispatch:
-    types: [upstream-release]
 
 concurrency:
   # 固定分组：不按 ref、也不按 event_name。schedule / repository_dispatch 的
@@ -218,7 +205,7 @@ jobs:
         run: pnpm --filter @open-design/web build
 
       - name: Patch web next.config (CMS fingerprint, PR #8538)
-        run: python3 .ci/scripts/patch-cms-fingerprint.py
+        run: python3 .ci/scripts/legacy/patch-cms-fingerprint.py
 
       - name: Assemble payload (target=dir)
         env:
@@ -272,7 +259,7 @@ jobs:
       - name: Generate launcher
         env:
           NS: ${{ needs.resolve.outputs.ns }}
-        run: python3 .ci/scripts/make-launcher.py "$NS" dist/launcher
+        run: python3 .ci/scripts/legacy/make-launcher.py "$NS" dist/launcher
 
       - name: Package headless bundle
         env:
@@ -286,7 +273,7 @@ jobs:
           cp -a "$nsdir/assembled" "$stage/out/linux/namespaces/$NS/"
           cp -a "$nsdir/resources" "$stage/out/linux/namespaces/$NS/"
           cp -a "dist/launcher/open-design-headless-$NS" "$stage/launcher/"
-          python3 .ci/scripts/make-readme.py "$NS" "$stage/README.md"
+          python3 .ci/scripts/legacy/make-readme.py "$NS" "$stage/README.md"
           # 随包附带运维补丁：这两条 nginx 修正缺一不可，且都会在升级后
           # 需要重新确认。放在 bundle 里，解包即可拿到，不必回仓库翻文档。
           mkdir -p "$stage/docs/nginx"
@@ -298,7 +285,7 @@ jobs:
       - name: Smoke-run launcher
         env:
           NS: ${{ needs.resolve.outputs.ns }}
-        run: python3 .ci/scripts/smoke-headless.py "dist/od-headless-$NS.tar.gz" "$NS"
+        run: python3 .ci/scripts/legacy/smoke-headless.py "dist/od-headless-$NS.tar.gz" "$NS"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -354,7 +341,7 @@ jobs:
 
       # 桌面版同样需要这个补丁，否则首次启动就崩在 next.config
       - name: Patch web next.config (CMS fingerprint, PR #8538)
-        run: python3 .ci/scripts/patch-cms-fingerprint.py
+        run: python3 .ci/scripts/legacy/patch-cms-fingerprint.py
 
       - name: Build AppImage (native, not containerized)
         env:

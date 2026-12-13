@@ -1,32 +1,74 @@
 # OpenDesign for Linux
 
-Prebuilt Linux artifacts for [nexu-io/open-design](https://github.com/nexu-io/open-design),
-produced by GitHub Actions from **unmodified upstream source**.
+官方 [`nexu-io/open-design`](https://github.com/nexu-io/open-design) 的 Linux 构建仓库。
+**主力产物是 headless（无 Electron）**；桌面 AppImage 作为手工入口保留。
 
-Upstream publishes no Linux binaries — 40 releases, 228 assets, zero Linux
-files. This repository fills that gap with two artifacts per release.
+| 产物 | 工作流 | 触发 | 说明 |
+|---|---|---|---|
+| `OpenDesign-Headless-linux-x64.tar.gz` | `build-headless.yml` | **自动**（cron）+ 手动 | 官方工具链最小构建，含两处上游补丁 |
+| `Open.Design-<ns>.AppImage`<br>`od-headless-<ns>.tar.gz` | `build-linux.yml` | **仅手动** | 旧流水线：桌面 AppImage 与旧版 headless |
 
-| Asset | Contents | Use |
-|---|---|---|
-| `od-headless-stable.tar.gz` | daemon + web sidecar, **no Electron** | Self-hosted server behind nginx |
-| `Open.Design-stable.AppImage` | full desktop build | Local desktop app |
+> **2026-12-13 合并**：最小 headless 流水线原在
+> [`240xu/opendesign-headless-min`](https://github.com/240xu/opendesign-headless-min)（2026-12-12，
+> 本机部署用的就是它的产物）。现并入本仓库作为**自动构建入口**；旧流水线保留为手工入口、
+> 不再定时运行——两条自动流水线会争用同一个 release tag。
+>
+> 导入来源：`opendesign-headless-min@261662b`。
 
 ---
 
-## Install headless
+## Headless（主力）
+
+不重写构建系统，所有编译与打包都走上游自带工具链：
+
+```
+upstream tag
+  → pnpm install --frozen-lockfile
+  → 两处源码补丁（见下）
+  → pnpm --filter @open-design/web build          # 官方 web 静态导出
+  → pnpm exec tools-pack linux build --to dir      # 官方打包器
+  → scripts/build.py                               # 版本对齐 + manifest + launcher + tar
+  → OpenDesign-Headless-linux-x64.tar.gz
+```
+
+| 环节 | 用的东西 | 是否上游 |
+|---|---|---|
+| web 构建 | `pnpm --filter @open-design/web build` | ✅ 上游脚本 |
+| 打包器 | `tools-pack linux build --to dir` | ✅ 上游 `tools/pack` |
+| 目录结构 | `out/linux/namespaces/<ns>/{assembled,resources}` | ✅ 上游产物结构 |
+| 组装/清单 | `scripts/build.py`（版本对齐、manifest、tar） | ⚠️ 本仓库，纯元数据 |
+| launcher | `scripts/make-launcher.py` | ⚠️ 本仓库（官方主进程会自己 return，需要外层拉起） |
+
+**没有**：桌面 AppImage（旧流程另说）、macOS/Windows 变体、镜像站、自研打包格式。
+
+### 两处源码补丁（唯一的上游修改）
+
+`scripts/prepare-upstream.py` 依次应用，**幂等**，锚点变了就报错：
+
+1. **`patch-cms-fingerprint.py`** — 上游 PR [#8538](https://github.com/nexu-io/open-design/pull/8538)
+   未合并；不打则打包态 web sidecar 起不来。
+2. **`patch-terminal.py`** — 终端生命周期缺陷（新项目 cwd 未落盘 / kill 用 SIGTERM）。
+
+### 为什么必须 `ubuntu-22.04`
+
+`node-pty` 在 runner 上现场编译。`ubuntu-latest`（24.04）的编译器 + glibc 会把 `pty.node`
+的符号需求拉到 `GLIBC_2.42`，连 24.04 自己都加载不了（终端接口 500 / `TERMINAL_SPAWN_FAILED`）。
+22.04 的 glibc 2.35 是当前最低公开 runner 基线，产物在 22.04 / 24.04 均可加载；
+工作流最后一步会打印 pty 的最高 GLIBC 符号做回归检查。
+
+---
+
+## 安装 headless
 
 ```sh
-tar -xzf od-headless-stable.tar.gz
-cd <extracted-dir>
+tar -xzf OpenDesign-Headless-linux-x64.tar.gz
 ./launcher/open-design-headless-stable --headless
 ```
 
-The launcher prints the web URL and exits; the sidecar supervisor it spawned is
-reparented to init, so the process tree survives. Run it under a supervisor
-(systemd `Restart=always`, or a keep-alive wrapper) — a bare foreground launch
-dies with your shell.
+launcher 打印 web URL 后退出，它拉起的 sidecar supervisor 会被 init 接管；**必须**放在
+supervisor 下（systemd `Restart=always` 或保活脚本），裸前台跑会随 shell 退出而终止。
 
-Minimal systemd unit:
+最小 systemd 单元：
 
 ```ini
 [Unit]
@@ -35,7 +77,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-User=od
+User=<service-user>
 WorkingDirectory=/opt/open-design
 ExecStart=/bin/bash /opt/open-design/bin/start.sh
 Restart=always
@@ -45,18 +87,13 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-`start.sh` is your keep-alive wrapper around the launcher: wait for the sidecar
-to report ready, then poll it and exit on failure so systemd restarts the whole
-tree.
+### 反向代理必需的两处 nginx 修复
 
-### Required nginx workarounds
-
-**The bundle does not work behind a reverse proxy without two nginx-side fixes.**
-Both are proxy-layer only; neither touches the source tree.
+**不打这两处补丁，bundle 在反代后不可用。** 只改代理层，不动源码：
 
 ```nginx
 location / {
-    include /etc/nginx/snippets/od-headless.conf;   # ← the two fixes
+    include /etc/nginx/snippets/od-headless.conf;   # ← 两处修复
     proxy_pass http://127.0.0.1:7457;
     proxy_request_buffering off;
     proxy_buffering off;
@@ -65,135 +102,62 @@ location / {
 }
 ```
 
-Grab the snippet from [`examples/nginx/od-headless.conf`](examples/nginx/od-headless.conf).
+snippet 见 [`examples/nginx/od-headless.conf`](examples/nginx/od-headless.conf)。
 
-| Fix | What breaks without it |
+| 修复 | 缺了会怎样 |
 |---|---|
-| `proxy_set_header Origin ""` | Every write returns 403 — cannot create a project or send a message |
-| `Accept-Encoding ""` + `gzip off` + `sub_filter` | Sidebar toggle is dead below 1080px |
+| `proxy_set_header Origin ""` | 所有写操作 403，建项目/发消息全废 |
+| `Accept-Encoding ""` + `gzip off` + `sub_filter` | 1080px 以下侧栏开关失效 |
 
-Full analysis, evidence, and the upgrade verification checklist:
-[`docs/UPSTREAM-LIMITATIONS.md`](docs/UPSTREAM-LIMITATIONS.md).
+完整分析与升级验证清单见 [`docs/UPSTREAM-LIMITATIONS.md`](docs/UPSTREAM-LIMITATIONS.md)。
 
-> These fixes disable the daemon's own origin check. Put authentication in
-> nginx before the proxy — a token or cookie gate, not an open proxy.
-
----
-
-## Install desktop
-
-```sh
-chmod +x Open.Design-stable.AppImage
-./Open.Design-stable.AppImage
-```
-
-`chmod +x` is required: artifact transfer does not preserve the executable bit.
-
-> GitHub sanitises spaces in asset names — `Open Design-stable.AppImage`
-> becomes **`Open.Design-stable.AppImage`**.
+> 这两处等于关掉 daemon 自带的 origin 校验。**必须在 nginx 之前做认证**（token/cookie 门），
+> 不要做成开放代理。
 
 ---
 
-## Which upstream ref gets built
+## 桌面 AppImage（手动）
 
-**With `upstream_ref` empty, only the latest upstream release tag is built.
-The workflow never falls back to `main`.**
+`build-linux.yml` 保留旧流水线，用于需要 Electron 桌面包时：
 
-Upstream `main` and release tags diverge — at `v0.27.2`, `main` was 24 commits
-ahead and the tag 13 ahead. A build that silently fell back to `main` produced a
-release labelled `v0.27.2` whose contents were newer than that tag — version and
-content could not be reconciled when debugging.
-
-To build `main`, pass it explicitly:
-
-```sh
-gh workflow run build-linux.yml -f upstream_ref=main
-```
-
-The resulting tag carries a `-main.<sha7>` suffix (e.g. `v0.27.3-main.a1b2c3d`)
-so provenance stays visible.
+- 分支 → **Run workflow**，勾选 `build_desktop`，可同时勾 `build_headless` 产出旧版 headless；
+- 该版本已有 release 时勾 `force`：产物会**追加**到既有 release（`gh release upload --clobber`），
+  不会另建 release。
 
 ---
 
-## Triggering a build
+## 触发
 
-| How | Command |
-|---|---|
-| Auto (upstream release) | External watcher polls `releases.atom`, POSTs a `repository_dispatch` |
-| Auto (fallback) | `schedule`, `cron: 17 */6 * * *` (UTC) |
-| Manual | `gh workflow run build-linux.yml [-f upstream_ref=<ref>] [-f force=true]` |
+| 工作流 | 自动 | 手动 | 外部调度 |
+|---|---|---|---|
+| `build-headless.yml` | `cron: 23 */6 * * *` | ✅ | ✅ `repository_dispatch: upstream-release` |
+| `build-linux.yml` | ❌ | ✅ | ❌ |
 
-Duplicate builds of the same version are skipped. `force=true` overrides that —
-use it to repair a damaged release.
-
-> GitHub's own `schedule` is best-effort: runs can be dropped under load, and a
-> public repo's schedule is disabled after 60 days without activity (restoring
-> it requires a commit that changes the cron line). The external watcher is the
-> primary path; `schedule` is the fallback.
+> GitHub 的 webhook 是仓库作用域的，不能跨仓库投递上游 release 事件；「上游更新即构建」靠本机
+> systemd timer 轮询后调用 `workflow_dispatch` 或 dispatches API。
 
 ---
 
-## How the build works
+## 仓库布局
 
 ```
-resolve upstream ref + version
-   ↓
-pnpm install (pinned 10.33.2) → build web static export
-   ↓
-patch next.config (upstream PR #8538 — CMS fingerprint)
-   ↓
-assemble payload → verify prerequisites → generate launcher → package
-   ↓
-smoke-run the launcher (must exit 0)
-   ↓  (headless and desktop both)
-create/update release, tag pinned to the build commit
+.github/workflows/
+  build-headless.yml    # 主力：最小 headless（自动）
+  build-linux.yml       # 旧流程：桌面 AppImage + 旧版 headless（手动）
+scripts/                # 主力脚本（minimal 流水线）
+scripts/legacy/         # 旧流程脚本（AppImage/旧 headless）
+docs/                   # 上游限制、promo 抑制记录
+examples/nginx/         # 反代 snippet
 ```
-
-Build-only settings that do not exist in the upstream CI:
-
-| Setting | Why |
-|---|---|
-| `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` | Avoids a 404 on the optional CUDA download |
-| pnpm `10.33.2` | The root `engines` field rejects newer pnpm outright |
-| `containerized=false` | `--containerized` is currently broken upstream: `buildDockerArgs` does not pass `CI`, so the container has no TTY and pnpm aborts with `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY` |
-
-The AppImage is validated before release: ELF magic, `--appimage-extract` succeeds,
-`AppRun` is executable, and the bundled node plus resources are present. A
-truncated or incomplete file fails the build.
 
 ---
 
-## Repository layout
+## 版本
 
-```
-.github/workflows/build-linux.yml   the whole pipeline
-scripts/patch-cms-fingerprint.py    idempotent patch for upstream PR #8538
-scripts/make-launcher.py            launcher generator (symlink-resolving)
-scripts/make-readme.py              bundle README generator
-scripts/smoke-headless.py           post-package smoke run
-examples/nginx/od-headless.conf     the two required proxy fixes
-docs/UPSTREAM-LIMITATIONS.md        why those fixes exist, with evidence
-docs/PROMO-SUPPRESSION.md           marketing surfaces, and why they are untouched
-```
-
-Authentication, fail2ban, nginx injection, and tokens all live on the deployment
-host and are **not** in this repository.
-
----
-
-## Upgrading
-
-Replace the bundle directory with the new artifact, keep your data directory, and
-re-apply the nginx snippet. If you patched `PACKAGED_CHILD_ENV_ALLOWLIST` instead
-of using the proxy workaround, re-apply that patch — a fresh bundle does not
-carry it.
-
-Verify with the checklist in
-[`docs/UPSTREAM-LIMITATIONS.md`](docs/UPSTREAM-LIMITATIONS.md#verification-checklist-run-after-every-upgrade).
-
----
+- release tag：`vX.Y.Z`，与上游版本对齐；
+- 上游 ref 由 `workflow_dispatch` 的 `upstream_ref` 指定，留空取上游最新 release tag；
+- 同一版本已存在 release 时默认跳过（`force` 可强制重建）。
 
 ## Licence
 
-Artifacts contain upstream code; upstream licensing applies. This repository
-holds only the build harness.
+产物包含上游代码，遵循上游许可；本仓库只包含构建 harness。
