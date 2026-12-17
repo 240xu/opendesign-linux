@@ -5,7 +5,7 @@
 
 | 产物 | 工作流 | 触发 | 说明 |
 |---|---|---|---|
-| `OpenDesign-Headless-linux-x64.tar.gz` | `build-headless.yml` | **自动**（cron）+ 手动 | 官方工具链最小构建，含两处上游补丁 |
+| `OpenDesign-Headless-linux-x64.tar.gz` | `build-headless.yml` | **自动**（cron）+ 手动 | 官方工具链最小构建，含三处上游补丁 |
 | `Open.Design-<ns>.AppImage`<br>`od-headless-<ns>.tar.gz` | `build-linux.yml` | **仅手动** | 旧流水线：桌面 AppImage 与旧版 headless |
 
 > **2026-12-13 合并**：最小 headless 流水线原在
@@ -24,7 +24,7 @@
 ```
 upstream tag
   → pnpm install --frozen-lockfile
-  → 两处源码补丁（见下）
+  → 三处源码补丁（见下）
   → pnpm --filter @open-design/web build          # 官方 web 静态导出
   → pnpm exec tools-pack linux build --to dir      # 官方打包器
   → scripts/build.py                               # 版本对齐 + manifest + launcher + tar
@@ -41,13 +41,16 @@ upstream tag
 
 **没有**：桌面 AppImage（旧流程另说）、macOS/Windows 变体、镜像站、自研打包格式。
 
-### 两处源码补丁（唯一的上游修改）
+### 三处源码补丁（唯一的上游修改）
 
 `scripts/prepare-upstream.py` 依次应用，**幂等**，锚点变了就报错：
 
 1. **`patch-cms-fingerprint.py`** — 上游 PR [#8538](https://github.com/nexu-io/open-design/pull/8538)
    未合并；不打则打包态 web sidecar 起不来。
 2. **`patch-terminal.py`** — 终端生命周期缺陷（新项目 cwd 未落盘 / kill 用 SIGTERM）。
+3. **`patch-export-raf.py`** — 纯 Web 端 Export PDF 的离屏沙箱 iframe 中 rAF 被 Chrome
+   挂起，捕获桥永远等不到两帧，45s 超时后回退打印弹窗被拦（`Popup blocked!`）。
+   给 `srcdoc.ts` 的 `raf()` 加 50ms `setTimeout` 兜底。
 
 ### 为什么必须 `ubuntu-22.04`
 

@@ -695,6 +695,17 @@ def main() -> None:
             f"next.config is missing the CMS fingerprint fix "
             f"(0.27.3/0.27.4 tags still ship the unpatched probe): {patched_config}"
         )
+    web_chunks_dir = (staged_ns / "assembled" / "app" / "node_modules" / "@open-design" / "web"
+                      / "out" / "_next" / "static" / "chunks")
+    export_raf_marker = "setTimeout(function(){ fin(); },50)"
+    if any(export_raf_marker in p.read_text(encoding="utf-8", errors="ignore")
+           for p in web_chunks_dir.glob("*.js")):
+        print("OK    export capture bridge carries the rAF fallback")
+    else:
+        raise SystemExit(
+            "export capture bridge is missing the rAF fallback "
+            "(patch-export-raf.py was not applied before the web build?)"
+        )
 
     # ---- archive -----------------------------------------------------------
     archive_name = f"OpenDesign-Headless-{platform}-{args.arch}.{archive_format}"

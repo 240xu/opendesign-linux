@@ -5,9 +5,11 @@ name: Build OpenDesign Headless (linux x64, minimal)
 #   upstream tag → pnpm install → 官方 tools-pack linux build --to dir
 #                → 版本对齐 + manifest.json + launcher → tar.gz
 #
-# 只保留两处源码补丁（见 scripts/prepare-upstream.py，均有上游 issue 出处）：
+# 只保留三处源码补丁（见 scripts/prepare-upstream.py，均有上游 issue 出处）：
 #   1. patch-cms-fingerprint.py  上游 PR #8538 未合并，不打则打包态 web sidecar 起不来
 #   2. patch-terminal.py         终端生命周期缺陷（新项目 cwd 未落盘 / kill 用 SIGTERM）
+#   3. patch-export-raf.py       纯 Web 端 Export PDF 在离屏沙箱 iframe 里 rAF 被挂起，
+#                                捕获桥超时后回退打印弹窗被拦（Popup blocked）
 #
 # 产物：OpenDesign-Headless-linux-x64.tar.gz（无 Electron，随包 node）
 #

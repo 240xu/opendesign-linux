@@ -201,6 +201,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Patch export capture rAF fallback (offscreen sandboxed iframe)
+        run: python3 .ci/scripts/patch-export-raf.py
+
       - name: Build web static export
         run: pnpm --filter @open-design/web build
 
@@ -335,6 +338,9 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Patch export capture rAF fallback (offscreen sandboxed iframe)
+        run: python3 .ci/scripts/patch-export-raf.py
 
       - name: Build web static export
         run: pnpm --filter @open-design/web build

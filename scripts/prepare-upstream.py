@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-PATCHES = ("patch-cms-fingerprint.py", "patch-terminal.py")
+PATCHES = ("patch-cms-fingerprint.py", "patch-terminal.py", "patch-export-raf.py")
 
 
 def main() -> None:

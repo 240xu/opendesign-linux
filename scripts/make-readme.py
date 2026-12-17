@@ -115,10 +115,10 @@ def main() -> None:
 
 {version_line}Headless runtime for
 [nexu-io/open-design](https://github.com/nexu-io/open-design): daemon + web,
-**no Electron**. Built from upstream source with two small, auditable source
-patches (a CMS-fingerprint guard and terminal-route fixes) plus one
-packaging-time HTML shim for the narrow-window rail. The packaged payload
-keeps the upstream Apache-2.0 license.
+**no Electron**. Built from upstream source with three small, auditable source
+patches (a CMS-fingerprint guard, terminal-route fixes, and an export-capture
+rAF fallback) plus one packaging-time HTML shim for the narrow-window rail.
+The packaged payload keeps the upstream Apache-2.0 license.
 
 Build harness: [`{HARNESS_REPO}`](https://github.com/{HARNESS_REPO}) (unofficial
 third-party; not affiliated with nexu-io). The bundle root carries the upstream
